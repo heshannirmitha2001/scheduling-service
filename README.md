@@ -1,206 +1,116 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+# Scheduling Service
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+A NestJS backend for tutoring availability, one-on-one bookings, and group sessions with Zoom meeting provisioning.
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![NestJS](https://img.shields.io/badge/NestJS-E0234E?style=flat-square&logo=nestjs&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white)
 
-## Description
+## Overview
 
-**Scheduling Service Microservice** - A comprehensive NestJS-based service for managing teacher availability, session scheduling, bookings, and enrollments. This service integrates with video conferencing platforms and payment systems to provide a complete educational platform backend.
+Teachers publish availability and create group sessions. Students browse availability, reserve a slot, or enroll in a group session. The API stores schedules and attendance in PostgreSQL and provisions video meetings through Zoom when a session is created.
 
-## Features
+## Architecture
 
-### Core Functionality
-- **Availability Management**: Teachers can define and update their available time slots
-- **Session Scheduling**: Create and manage both one-on-one and group sessions
-- **Booking & Enrollment**: Students can book individual sessions or enroll in group classes
-- **Payment Integration**: Handles both free and paid sessions with payment coordination
-- **Video Conferencing**: Automatic Jitsi Meet integration for live sessions
-- **Real-time Notifications**: Integration points for session reminders
-
-### Database Schema
-- **teacher_availability**: Time blocks when teachers are available
-- **scheduled_sessions**: Central table for all sessions (one-on-one and group)
-- **session_attendees**: Tracks student enrollments in sessions
-
-## API Endpoints
-
-### Teacher-Facing APIs
-
-#### POST `/api/scheduling/availability`
-Update teacher availability slots
-```json
-{
-  "availabilities": [
-    { "startTime": "2025-07-21T09:00:00Z", "endTime": "2025-07-21T12:00:00Z" }
-  ]
-}
+```mermaid
+flowchart LR
+    Client["Client or trusted upstream gateway"] --> Guard["Role guard and DTO validation"]
+    Guard --> Availability["Availability module"]
+    Guard --> Scheduling["Scheduling module"]
+    Scheduling --> Availability
+    Scheduling --> Zoom["Zoom adapter"]
+    Availability --> ORM["TypeORM repositories"]
+    Scheduling --> ORM
+    ORM --> PG[("PostgreSQL")]
+    Zoom -->|Server-to-Server OAuth and REST| API["Zoom API"]
 ```
 
-#### POST `/api/scheduling/group-sessions`
-Create a new group session
-```json
-{
-  "title": "Mastering Quadratic Equations",
-  "description": "An in-depth look at factoring and solving.",
-  "startTime": "2025-07-22T14:00:00Z",
-  "endTime": "2025-07-22T15:00:00Z",
-  "isPaid": true,
-  "price": 500.00,
-  "maxAttendees": 20
-}
+| Module | Responsibility |
+| --- | --- |
+| Availability | Publish time slots, list a teacher's availability, and mark selected slots as booked. Slot records carry timing, booking state, and optional pricing. |
+| Scheduling | Create scheduled sessions, record attendees, enforce enrollment rules, and return teacher or student views. |
+| Zoom | Obtain an OAuth token, request meeting creation, and return meeting metadata to the scheduling service. |
+| Auth and configuration | Authorize routes using role metadata, validate configuration with Joi, and validate incoming request DTOs. |
+
+### Booking and enrollment
+
+A one-on-one booking checks that its slot is available, marks it booked, provisions a Zoom meeting, then saves the session and its attendee. Group enrollment checks the session type, counts existing attendees against the configured capacity, and checks for an existing student enrollment. One-on-one booking returns the join URL. The session-list mapping includes host meeting details in both teacher and student views, so this response should be reviewed before deployment.
+
+These checks occur as separate operations. A Zoom failure after a slot is marked booked can leave that slot reserved, and concurrent enrollment can race the capacity check. Paid group enrollment returns a mock payment session ID.
+
+## Database design
+
+```mermaid
+erDiagram
+    SCHEDULED_SESSIONS ||--o{ SESSION_ATTENDEES : records
+    TEACHER_AVAILABILITY o|--o{ BOOKINGS : references
+    BOOKINGS ||--o{ BOOKING_GROUP_SESSIONS : links
+    GROUP_SESSIONS ||--o{ BOOKING_GROUP_SESSIONS : links
 ```
 
-#### GET `/api/scheduling/me/sessions`
-Retrieve all sessions for authenticated teacher
+The active scheduling flow uses `teacher_availability`, `scheduled_sessions`, and `session_attendees`. The entity directory also defines `bookings`, `group_sessions`, and their many-to-many join table. Availability and session records use PostgreSQL `timestamptz` for time boundaries. Teacher and student identifiers refer to external identities.
 
-### Student-Facing APIs
+## HTTP API
 
-#### GET `/api/scheduling/teachers/{teacherId}/availability`
-Get available time slots for a specific teacher
+Protected routes use `x-user-id` and `x-user-role`. Role values are case-sensitive. The guard trusts these headers, so an upstream authentication layer must control them in a shared deployment.
 
-#### GET `/api/scheduling/group-sessions`
-List all upcoming, open group sessions
+| Method | Endpoint | Purpose | Access |
+| --- | --- | --- | --- |
+| GET | `/` | Service greeting | Public |
+| GET | `/health/live` | Process liveness | Public |
+| POST | `/scheduling/availability` | Publish teacher availability | Teacher |
+| GET | `/scheduling/teachers/:teacherId/availability` | Browse a teacher's availability | Teacher or Student |
+| POST | `/scheduling/group-sessions` | Create a group session and meeting | Teacher |
+| GET | `/scheduling/group-sessions` | Browse group sessions | Teacher or Student |
+| POST | `/scheduling/book-session` | Book a one-on-one slot | Student |
+| POST | `/scheduling/enroll-group-session` | Enroll in a group session | Student |
+| GET | `/scheduling/me/sessions` | List sessions for the requesting identity | Teacher or Student |
 
-#### POST `/api/scheduling/book-session`
-Book a one-on-one session
-```json
-{
-  "availabilityId": "avail-uuid-123"
-}
+## Getting started
+
+Use Node.js 20, pnpm, and PostgreSQL. Docker Compose can supply PostgreSQL 16. Meeting-creation flows also require a Zoom Server-to-Server OAuth app.
+
+```sh
+docker compose up -d db
+pnpm install --frozen-lockfile
+pnpm start:dev
 ```
 
-#### POST `/api/scheduling/enroll-group-session`
-Enroll in a group session
-```json
-{
-  "sessionId": "session-uuid-abc"
-}
+Set the following in a root `.env` before starting Node. TypeORM synchronizes entity definitions outside production. For a production-mode run, provision the schema separately.
+
+| Variables | Configuration |
+| --- | --- |
+| `NODE_ENV`, `PORT` | Use development for local schema synchronization. The API defaults to `3004`. |
+| `DATABASE_URL` | PostgreSQL URI. Use the host's port `5433` for the Compose database. |
+| `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_NAME` | Alternative to `DATABASE_URL`. Match the database instance. |
+| `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` | Zoom credentials for meeting creation. |
+
+Use `docker compose up --build` to run the bundled app and database containers. The bundled app uses development settings and does not forward Zoom credentials. For meeting creation, run the host setup above or supply the three variables to the app container. Probe the service with `curl http://localhost:3004/health/live`.
+
+```sh
+pnpm build
+pnpm test
+pnpm test:e2e
 ```
 
-#### GET `/api/scheduling/me/sessions`
-Retrieve all sessions for authenticated student
+Jest and Supertest provide application smoke tests. See the [API testing guide](API_TESTING_GUIDE.md) and [Zoom testing guide](API_TESTING_ZOOM.md) for manual workflows. The [image workflow](.github/workflows/deploy-to-aws-ecr.yaml) builds and publishes the Docker image to Amazon ECR.
 
-## Project setup
+## Repository map
 
-```bash
-$ pnpm install
+```text
+src/
+  auth/          Header-based role checks
+  availability/  Teacher slot management
+  config/        TypeORM connection configuration
+  entities/      PostgreSQL entity mappings
+  health/        Liveness endpoint
+  scheduling/    Session, booking, and enrollment flows
+  zoom/          Zoom OAuth and meeting API adapter
+test/            HTTP smoke tests
 ```
 
-## Compile and run the project
+## Status
 
-```bash
-# development
-$ pnpm run start
+The scheduling and Zoom flows are implemented. Payment remains a mock flow. Authentication is delegated to callers that supply trusted identity headers.
 
-# watch mode
-$ pnpm run start:dev
-
-# production mode
-$ pnpm run start:prod
-```
-
-## Run tests
-
-```bash
-# unit tests
-$ pnpm run test
-
-# e2e tests
-$ pnpm run test:e2e
-
-# test coverage
-$ pnpm run test:cov
-```
-
-## Docker
-
-This service includes a production-ready multi-stage `Dockerfile` and a `docker-compose.yml` for local development with PostgreSQL.
-
-Prerequisites
-- Docker Desktop should be installed and running (Windows). If you see an error like `open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`, start Docker Desktop and try again.
-
-Build image
-```powershell
-docker build -t scheduling-service:dev .
-```
-
-Run with Docker (single container)
-```powershell
-docker run --rm -p 3004:3004 `
-  -e NODE_ENV=production `
-  -e PORT=3004 `
-  -e DATABASE_URL=postgresql://user:password@host:5432/db?sslmode=require `
-  scheduling-service:dev
-```
-
-Run with Docker Compose (app + Postgres for local dev)
-```powershell
-docker compose up --build
-```
-
-Compose details
-- App available at http://localhost:3004
-- Postgres exposed at host port 5433 (container port 5432)
-- App uses discrete DB_* env vars in compose to connect to the `db` service
-
-Environment variables
-- Default `PORT` is 3004 (configurable)
-- For cloud DBs, prefer `DATABASE_URL`. For local dev via compose, DB_* vars are provided automatically to the app container.
-
-## Deployment
-
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
-
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
-
-```bash
-$ pnpm install -g @nestjs/mau
-$ mau deploy
-```
-
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
-
-## Resources
-
-Check out a few resources that may come in handy when working with NestJS:
-
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
-
-## Support
-
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
-
-## Stay in touch
-
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
-
-## License
-
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
+The package declares `UNLICENSED`. The underlying [NestJS framework is MIT-licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
